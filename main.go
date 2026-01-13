@@ -31,7 +31,7 @@ type ValueRange struct {
 	linked    *ValueRange
 }
 
-func (v *ValueRange) Peturb(iteration int) {
+func (v *ValueRange) Perturb(iteration int) {
 	rnd := func(l float64, u float64, d float64) float64 {
 		if d == 0.0 {
 			return l
@@ -48,13 +48,15 @@ func (v *ValueRange) Peturb(iteration int) {
 		case Random:
 			v.Value = rnd(v.Lower, v.Upper, v.Delta)
 		case AddTo:
-			v.linked.Peturb(iteration)
+			if v.linked == nil {
+				log.Fatal("No linked ValueRange with AddTo method")
+			}
+			v.linked.Perturb(iteration)
 			v.Value = rnd(v.linked.Value, v.Upper, v.Delta)
 		}
 	}
 }
 
-// Repeats too much code. Need to refactor.
 func NewValueRange(lower float64, upper float64, delta float64, method IterationMethod, linked *ValueRange) ValueRange {
 	setValue := func() float64 {
 		switch method {
@@ -267,7 +269,10 @@ func (p Parameters) OutputCSVHeader() {
 	for _, descriptor := range AgentStateNames {
 		fmt.Fprintf(p.outputSimsFile, ",%s", string(descriptor.State))
 	}
-	fmt.Fprintf(p.outputSimsFile, "\n")
+	_, err = fmt.Fprintf(p.outputSimsFile, "\n")
+	if err != nil {
+		log.Fatal(err)
+	}
 }
 
 type Agent struct {
@@ -291,9 +296,9 @@ type Simulation struct {
 func NewSimulation(parameters Parameters) (*Simulation, error) {
 	var simulation Simulation
 	var beta distuv.Beta
-	beta.Alpha = simulation.parameters.S_E_contactsRiskAlpha.Value
-	beta.Beta = simulation.parameters.S_E_contactsRiskBeta.Value
 	simulation.parameters = parameters
+	beta.Alpha = parameters.S_E_contactsRiskAlpha.Value
+	beta.Beta = parameters.S_E_contactsRiskBeta.Value
 	simulation.Created = strconv.FormatInt(time.Now().UnixNano(), 16)
 
 	eventStringToFunc := func(eventNames []string) ([]EventType, error) {
@@ -334,7 +339,7 @@ func NewSimulation(parameters Parameters) (*Simulation, error) {
 			}
 		case Uniform:
 			{
-				return simulation.parameters.S_E_contactRiskUniform.Value
+				return parameters.S_E_contactRiskUniform.Value
 			}
 		}
 		return 0.0
@@ -384,7 +389,7 @@ func expose(a *Agent, b *Agent) {
 		}
 	} else if a.state == 'I' && b.state == 'S' {
 		if rand.Float64() < b.susceptibility {
-			a.state = 'E'
+			b.state = 'E'
 		}
 	}
 }
@@ -436,6 +441,8 @@ func (s *Simulation) CountStates() map[AgentState]int {
 	return result
 }
 
+var mu sync.Mutex
+
 func (s *Simulation) EventReportStats() {
 	output := fmt.Sprintf("%d,%d,%s,%s,%d", s.parameters.ParmId, s.Run, s.parameters.Created, s.Created, s.iteration)
 	counts := s.CountStates()
@@ -443,6 +450,8 @@ func (s *Simulation) EventReportStats() {
 		output += fmt.Sprintf(",%d", counts[descriptor.State])
 	}
 	output += "\n"
+	mu.Lock()
+	defer mu.Unlock()
 	_, err := s.parameters.outputSimsFile.WriteString(output)
 	if err != nil {
 		log.Fatal(err)
@@ -530,14 +539,14 @@ func Simulate(p *Parameters) {
 		p.ParmId = i
 		switch p.ExposureEventMethod {
 		case Uniform:
-			p.S_E_contactRiskUniform.Peturb(i)
+			p.S_E_contactRiskUniform.Perturb(i)
 		case Beta:
-			p.S_E_contactsRiskAlpha.Peturb(i)
-			p.S_E_contactsRiskBeta.Peturb(i)
+			p.S_E_contactsRiskAlpha.Perturb(i)
+			p.S_E_contactsRiskBeta.Perturb(i)
 		}
 		for _, transition := range p.Transitions {
 			for _, prob := range transition.Prob {
-				prob.Peturb(i)
+				prob.Perturb(i)
 			}
 		}
 		p.Output()
