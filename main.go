@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/calebcase/gomnia/lib/dist/truncated"
 	"gonum.org/v1/gonum/stat/distuv"
 )
 
@@ -171,13 +172,6 @@ func setInitialExposuresAbsolute(agents []Agent, numExposures int) {
 	}
 }
 
-type ExposureMethod int
-
-const (
-	Beta ExposureMethod = iota
-	Uniform
-)
-
 type InitialValue int
 
 const (
@@ -199,12 +193,11 @@ type Parameters struct {
 	NumAgents                       int
 	Iterations                      int
 	InitialPopulationExposureMethod InitialValue
-	InitialExposureProb             float64
-	InitialExposures                int
-	ExposureEventMethod             ExposureMethod
-	S_E_contactsRiskAlpha           ValueRange
-	S_E_contactsRiskBeta            ValueRange
-	S_E_contactRiskUniform          ValueRange
+	InitialExposureProb             ValueRange
+	InitialExposures                ValueRange
+	SusceptibilityMu                ValueRange
+	SusceptibilitySigma             ValueRange
+	MeanRiskInfection               ValueRange
 	Transitions                     []Transition
 	ReportEvery                     int
 	BeforeEvents                    []string
@@ -229,12 +222,10 @@ func NewParameters() Parameters {
 		NumAgents:                       10000,
 		Iterations:                      365 * 20,
 		InitialPopulationExposureMethod: Prob,
-		InitialExposureProb:             0.02,
-		InitialExposures:                200,
-		ExposureEventMethod:             Uniform,
-		S_E_contactsRiskAlpha:           NewValueRange(2.0, 2.0, 0.0, Increment, nil),
-		S_E_contactsRiskBeta:            NewValueRange(1000.0, 1000.0, 0.0, Increment, nil),
-		S_E_contactRiskUniform:          NewValueRange(0.01, 1.0, 0.01, Random, nil),
+		SusceptibilityMu:                NewValueRange(0.01, 0.05, 0.001, Random, nil),
+		SusceptibilitySigma:             NewValueRange(0.001, 0.01, 0.001, Random, nil),
+		InitialExposureProb:             NewValueRange(0.001, 0.02, 0.001, Random, nil),
+		InitialExposures:                NewValueRange(1, 250, 1, Random, nil),
 		Transitions:                     SetTransitions(DefaultTransitions()),
 		ReportEvery:                     100,
 		BeforeEvents: []string{
@@ -281,6 +272,21 @@ type Agent struct {
 	susceptibility float64
 }
 
+func NewAgent(id int, state AgentState, susceptibilityMean float64,
+	susceptibilityStdev float64) Agent {
+	normal := distuv.Normal{
+		Mu:    susceptibilityMean,
+		Sigma: susceptibilityStdev,
+		Src:   nil,
+	}
+	truncNormal := truncated.New(&normal, 0.0, 1.0, nil)
+	var agent Agent
+	agent.id = id
+	agent.state = state
+	agent.susceptibility = truncNormal.Rand()
+	return agent
+}
+
 type Simulation struct {
 	Created      string
 	Run          int
@@ -295,10 +301,7 @@ type Simulation struct {
 // Creates a new simulation
 func NewSimulation(parameters Parameters) (*Simulation, error) {
 	var simulation Simulation
-	var beta distuv.Beta
 	simulation.parameters = parameters
-	beta.Alpha = parameters.S_E_contactsRiskAlpha.Value
-	beta.Beta = parameters.S_E_contactsRiskBeta.Value
 	simulation.Created = strconv.FormatInt(time.Now().UnixNano(), 16)
 
 	eventStringToFunc := func(eventNames []string) ([]EventType, error) {
@@ -331,39 +334,22 @@ func NewSimulation(parameters Parameters) (*Simulation, error) {
 	}
 	simulation.afterEvents = events
 
-	setSusceptibility := func() float64 {
-		switch parameters.ExposureEventMethod {
-		case Beta:
-			{
-				return beta.Rand()
-			}
-		case Uniform:
-			{
-				return parameters.S_E_contactRiskUniform.Value
-			}
-		}
-		return 0.0
-	}
-
 	// Create agents
 	for i := range parameters.NumAgents {
-		agent := Agent{
-			id:             i,
-			state:          'S',
-			susceptibility: setSusceptibility(),
-		}
+		agent := NewAgent(i, 'S', parameters.SusceptibilityMu.Value,
+			parameters.SusceptibilitySigma.Value)
 		simulation.agents = append(simulation.agents, agent)
 	}
 	switch parameters.InitialPopulationExposureMethod {
 	case Prob:
 		{
 			setInitialExposuresProb(simulation.agents,
-				parameters.InitialExposureProb)
+				parameters.InitialExposureProb.Value)
 		}
 	case Absolute:
 		{
 			setInitialExposuresAbsolute(simulation.agents,
-				parameters.InitialExposures)
+				int(parameters.InitialExposures.Value))
 		}
 	}
 	return &simulation, nil
@@ -537,13 +523,10 @@ func Simulate(p *Parameters) {
 	p.OutputCSVHeader()
 	for i := range p.Simulations {
 		p.ParmId = i
-		switch p.ExposureEventMethod {
-		case Uniform:
-			p.S_E_contactRiskUniform.Perturb(i)
-		case Beta:
-			p.S_E_contactsRiskAlpha.Perturb(i)
-			p.S_E_contactsRiskBeta.Perturb(i)
-		}
+		p.SusceptibilityMu.Perturb(i)
+		p.SusceptibilitySigma.Perturb(i)
+		p.InitialExposureProb.Perturb(i)
+		p.InitialExposures.Perturb(i)
 		for _, transition := range p.Transitions {
 			for _, prob := range transition.Prob {
 				prob.Perturb(i)
